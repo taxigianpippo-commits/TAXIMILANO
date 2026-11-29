@@ -479,6 +479,15 @@
 
             <button id="new-ride-btn" class="btn btn-large" style="opacity: 0.5;" onclick="checkAndOpenStartRide()">Inizio Corsa</button>
 
+            <div id="resume-ride-banner" class="card" style="display: none; margin-top: 0.75rem; border-color: var(--warning);">
+                <div style="font-size: 0.85rem; color: var(--warning); font-weight: 700; margin-bottom: 0.4rem;">⏳ Corsa in sospeso rilevata</div>
+                <div id="resume-ride-info" style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.6rem;"></div>
+                <div style="display: flex; gap: 0.5rem;">
+                    <button class="btn" style="padding: 0.65rem; font-size: 0.85rem; background: var(--success);" onclick="resumeSavedDraftRide()">Riprendi Corsa</button>
+                    <button class="btn btn-danger" style="padding: 0.65rem; font-size: 0.85rem;" onclick="discardDraftRide()">Scarta</button>
+                </div>
+            </div>
+
             <div id="last-ride-card" class="card" style="margin-top: 1rem; display: none;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
                     <h3 style="font-size: 0.95rem; color: var(--accent-primary); font-weight: 700;">ULTIMA CORSA EFFETTUATA</h3>
@@ -718,6 +727,7 @@
         ];
 
         let currentRide = {};
+        let currentStep = null;
         let editingRideId = null;
         let currentDetectedStreet = '';
         let currentDepCoords = null;
@@ -742,6 +752,98 @@
             { id: 2, name: "Giro Pneumatici", intervalKm: 10000, lastKm: 0 }
         ];
 
+        function persistDraftState() {
+            if (!currentStep) return;
+            const draftPayload = {
+                step: currentStep,
+                ride: currentRide,
+                depCoords: currentDepCoords,
+                arrCoords: currentArrCoords,
+                detectedStreet: currentDetectedStreet,
+                amountBuffer: amountBuffer,
+                timeBuffer: timeBuffer,
+                timeTargetField: timeTargetField,
+                savedAt: Date.now()
+            };
+            localStorage.setItem('taxiDraftRide', JSON.stringify(draftPayload));
+            renderResumeDraftBanner();
+        }
+
+        function clearDraftState() {
+            currentStep = null;
+            localStorage.removeItem('taxiDraftRide');
+            renderResumeDraftBanner();
+        }
+
+        function renderResumeDraftBanner() {
+            const banner = document.getElementById('resume-ride-banner');
+            const info = document.getElementById('resume-ride-info');
+            const raw = localStorage.getItem('taxiDraftRide');
+            if (!banner || !info) return;
+            if (!raw) {
+                banner.style.display = 'none';
+                return;
+            }
+            try {
+                const draft = JSON.parse(raw);
+                if (!draft || !draft.step) {
+                    banner.style.display = 'none';
+                    return;
+                }
+                const stepLabels = {
+                    startTime: "Orario Partenza",
+                    departureGPS: "Indirizzo Partenza",
+                    pickupMode: "Modalità Presa",
+                    amount: "Importo Corsa",
+                    paymentMode: "Metodo Pagamento",
+                    extraCode: "Codice Corsa/Buono",
+                    arrivalGPS: "Indirizzo Arrivo",
+                    endTime: "Orario Fine Corsa"
+                };
+                const r = draft.ride || {};
+                info.innerText = `Ultimo passaggio: ${stepLabels[draft.step] || draft.step}${r.departureAddress ? ' • Da: ' + r.departureAddress : ''}`;
+                banner.style.display = 'block';
+            } catch (e) {
+                banner.style.display = 'none';
+            }
+        }
+
+        function resumeSavedDraftRide() {
+            const raw = localStorage.getItem('taxiDraftRide');
+            if (!raw) return;
+            try {
+                const draft = JSON.parse(raw);
+                currentRide = draft.ride || {};
+                currentDepCoords = draft.depCoords || null;
+                currentArrCoords = draft.arrCoords || null;
+                currentDetectedStreet = draft.detectedStreet || '';
+                amountBuffer = draft.amountBuffer || '';
+                timeBuffer = draft.timeBuffer || '';
+                timeTargetField = draft.timeTargetField || '';
+
+                if (draft.step === 'startTime') openStartTimeModal();
+                else if (draft.step === 'departureGPS') openDepartureGPSModal();
+                else if (draft.step === 'pickupMode') openPickupModeModal();
+                else if (draft.step === 'amount') openAmountModalStep4();
+                else if (draft.step === 'paymentMode') openPaymentModeModal();
+                else if (draft.step === 'extraCode') {
+                    const field = currentRide.paymentSubtype === 'Assegno' ? 'voucherNumber' : 'rideNumber';
+                    openExtraCodeModal(field === 'voucherNumber' ? 'Numero Buono' : 'Numero Corsa', field === 'voucherNumber' ? 'Numero buono' : 'Numero corsa', field);
+                }
+                else if (draft.step === 'arrivalGPS') openArrivalGPSModal();
+                else if (draft.step === 'endTime') openEndTimeModal();
+            } catch (e) {
+                clearDraftState();
+            }
+        }
+
+        function discardDraftRide() {
+            currentRide = {};
+            currentDepCoords = null;
+            currentArrCoords = null;
+            clearDraftState();
+        }
+
         document.addEventListener("DOMContentLoaded", () => {
             switchSection('rides');
             checkMonthlyPopup();
@@ -751,6 +853,21 @@
             updatePrivacyTotalUI();
             updateLastRideUI();
             renderFixedRatesList();
+            renderResumeDraftBanner();
+
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden && currentStep) {
+                    persistDraftState();
+                } else if (!document.hidden) {
+                    renderResumeDraftBanner();
+                }
+            });
+
+            window.addEventListener("pagehide", () => {
+                if (currentStep) {
+                    persistDraftState();
+                }
+            });
 
             window.addEventListener('popstate', (e) => {
                 const conf = confirm("Vuoi uscire dall'applicazione?");
@@ -790,6 +907,9 @@
         }
 
         function switchSection(sectionId) {
+            if (currentStep) {
+                persistDraftState();
+            }
             document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
             document.querySelectorAll('.section').forEach(section => section.classList.remove('active'));
             
@@ -800,7 +920,10 @@
             }
             document.getElementById(`${sectionId}-section`).classList.add('active');
 
-            if (sectionId === 'rides') updateLastRideUI();
+            if (sectionId === 'rides') {
+                updateLastRideUI();
+                renderResumeDraftBanner();
+            }
             if (sectionId === 'summary') updateSummaryUI();
             if (sectionId === 'stats') {
                 updateStatsUI();
@@ -823,13 +946,19 @@
         }
 
         function closeModal() {
+            if (currentStep) {
+                persistDraftState();
+            }
             modalOverlay.classList.remove('active');
         }
 
         function cancelRideProcess() {
             if (confirm("Vuoi annullare la corsa corrente e tornare alla schermata principale?")) {
                 currentRide = {};
-                closeModal();
+                currentDepCoords = null;
+                currentArrCoords = null;
+                clearDraftState();
+                modalOverlay.classList.remove('active');
                 switchSection('rides');
             }
         }
@@ -898,15 +1027,24 @@
                 alert("Devi prima iniziare il servizio (KM) per registrare corse!");
                 return;
             }
+            const rawDraft = localStorage.getItem('taxiDraftRide');
+            if (rawDraft && !currentStep) {
+                resumeSavedDraftRide();
+                return;
+            }
             currentRide = {};
             editingRideId = null;
             openStartTimeModal();
         }
 
         function openStartTimeModal() {
+            currentStep = 'startTime';
             const now = new Date();
-            timeBuffer = String(now.getHours()).padStart(2,'0') + String(now.getMinutes()).padStart(2,'0');
+            if (!timeBuffer || timeTargetField !== 'startTime') {
+                timeBuffer = String(now.getHours()).padStart(2,'0') + String(now.getMinutes()).padStart(2,'0');
+            }
             timeTargetField = 'startTime';
+            persistDraftState();
             openTimeKeypadModal('Orario di Partenza', 'checkAndOpenStartRide');
         }
 
@@ -939,16 +1077,19 @@
         function appendTime(digit) {
             if (timeBuffer.length >= 4) timeBuffer = '';
             timeBuffer += digit;
+            persistDraftState();
             updateTimeDisplay();
         }
 
         function clearTime() {
             timeBuffer = '';
+            persistDraftState();
             updateTimeDisplay();
         }
 
         function backspaceTime() {
             timeBuffer = timeBuffer.slice(0, -1);
+            persistDraftState();
             updateTimeDisplay();
         }
 
@@ -966,19 +1107,23 @@
             
             if (timeTargetField === 'startTime') {
                 currentRide.startTime = { time: formattedTime, date: getCurrentDateTime().date };
+                persistDraftState();
                 openDepartureGPSModal();
             } else if (timeTargetField === 'endTime') {
                 currentRide.endTime = { time: formattedTime, date: getCurrentDateTime().date };
+                persistDraftState();
                 finalizeRide();
             }
         }
 
         function openDepartureGPSModal() {
+            currentStep = 'departureGPS';
+            persistDraftState();
             openModalContent('Indirizzo Partenza', `
                 <button class="btn btn-large" onclick="captureDepartureGPS()">Geolocalizza Posizione GPS</button>
                 <div id="gps-result" style="display:none;" class="card" style="margin-top:0.75rem;"></div>
                 <div class="input-group" style="margin-top: 0.75rem;">
-                    <input type="text" id="manual-departure" placeholder="Digita Parcheggio o Indirizzo" oninput="handleParkingSuggestions('manual-departure', 'dep-suggestions')" onkeydown="if(event.key==='Enter') { confirmManualDepartureButton(); }">
+                    <input type="text" id="manual-departure" value="${currentRide.departureAddress || currentDetectedStreet || ''}" placeholder="Digita Parcheggio o Indirizzo" oninput="handleParkingSuggestions('manual-departure', 'dep-suggestions')" onkeydown="if(event.key==='Enter') { confirmManualDepartureButton(); }">
                     <div id="dep-suggestions" class="suggestions-box" style="display:none;"></div>
                 </div>
                 <button class="btn btn-large" style="margin-top:0.75rem; background: var(--success);" onclick="confirmManualDepartureButton()">Conferma Partenza</button>
@@ -1010,6 +1155,21 @@
             return "Milano";
         }
 
+        function extractLandmarkOrStreet(addrObj, displayName) {
+            if (!addrObj) return "Centro";
+            const placeName = (addrObj.square || addrObj.tourism || addrObj.historic || addrObj.amenity || addrObj.building || '').trim();
+            const roadName = (addrObj.road || addrObj.pedestrian || addrObj.street || addrObj.suburb || '').trim().replace(/[0-9]/g, '').trim();
+            const combinedText = `${placeName} ${roadName} ${displayName || ''}`.toLowerCase();
+
+            if (combinedText.includes('piazza del duomo') || combinedText.includes('duomo')) {
+                return "Duomo";
+            }
+            if (placeName && placeName.toLowerCase() !== roadName.toLowerCase()) {
+                return placeName;
+            }
+            return roadName || "Centro";
+        }
+
         function confirmManualDepartureButton() {
             let val = document.getElementById('manual-departure').value;
             if (!val) {
@@ -1021,6 +1181,7 @@
             }
             currentRide.departureAddress = formatAddressWithMunicipality(val);
             if (!currentRide.nearestParking) currentRide.nearestParking = "Manuale";
+            persistDraftState();
             openPickupModeModal();
         }
 
@@ -1072,6 +1233,7 @@
                             currentArrCoords = coords;
                             currentRide.arrivalAddress = formattedAddr;
                         }
+                        persistDraftState();
                     }
                 })
                 .catch(() => {});
@@ -1116,10 +1278,11 @@
                         .then(res => res.json())
                         .then(data => {
                             const addrObj = data && data.address ? data.address : {};
-                            let via = addrObj.road || addrObj.pedestrian || addrObj.street || addrObj.suburb || "Centro";
-                            via = via.replace(/[0-9]/g, '').trim();
+                            const via = extractLandmarkOrStreet(addrObj, data ? data.display_name : '');
                             const municipality = extractMunicipalityFromAddress(addrObj, data ? data.display_name : '');
                             currentDetectedStreet = `${via}, ${municipality}`;
+                            currentRide.departureAddress = currentDetectedStreet;
+                            persistDraftState();
                             if (gpsResultDiv) {
                                 gpsResultDiv.innerHTML = `Partenza: <strong>${currentDetectedStreet}</strong> ${nearestParking ? '<br>🅿️ Parcheggio: ' + nearestParking : ''}`;
                             }
@@ -1128,7 +1291,11 @@
                         })
                         .catch(() => {
                             currentDetectedStreet = "Centro, Milano";
+                            currentRide.departureAddress = currentDetectedStreet;
+                            persistDraftState();
                             if (gpsResultDiv) gpsResultDiv.innerHTML = "Partenza: <strong>Centro, Milano</strong>";
+                            const manualInput = document.getElementById('manual-departure');
+                            if (manualInput) manualInput.value = currentDetectedStreet;
                         });
                 },
                 () => {
@@ -1140,6 +1307,8 @@
         }
 
         function openPickupModeModal() {
+            currentStep = 'pickupMode';
+            persistDraftState();
             openModalContent('Modalità Presa Chiamata', `
                 <div style="display: flex; flex-direction: column; gap: 0.75rem;">
                     <button class="btn btn-large" onclick="savePickupMode('Radio 📻')">Radio 📻</button>
@@ -1156,11 +1325,16 @@
 
         function savePickupMode(mode) {
             currentRide.pickupMode = mode;
+            persistDraftState();
             openAmountModalStep4();
         }
 
         function openAmountModalStep4() {
-            amountBuffer = '';
+            currentStep = 'amount';
+            if (!amountBuffer && typeof currentRide.amount === 'number' && currentRide.amount > 0) {
+                amountBuffer = String(Math.round(currentRide.amount * 100));
+            }
+            persistDraftState();
             openModalContent('Importo Corsa (€)', `
                 <input type="text" id="amount-display" inputmode="decimal" placeholder="0,00" readonly style="font-size: 2rem; font-weight: 700; color: var(--success); margin-bottom: 0.5rem; text-align:center; width:100%; background:#0f172a; border:1px solid var(--border-card); border-radius:var(--radius-md); padding:0.75rem;" onkeydown="if(event.key==='Enter') { submitRideAmount(); }">
                 <div class="keypad-grid">
@@ -1188,11 +1362,13 @@
 
         function appendAmount(digit) {
             amountBuffer += digit;
+            persistDraftState();
             updateAmountDisplay();
         }
 
         function clearAmount() {
             amountBuffer = '';
+            persistDraftState();
             updateAmountDisplay();
         }
 
@@ -1211,10 +1387,13 @@
         function submitRideAmount() {
             if (amountBuffer === '') return alert("Inserisci l'importo");
             currentRide.amount = parseInt(amountBuffer, 10) / 100;
+            persistDraftState();
             openPaymentModeModal();
         }
 
         function openPaymentModeModal() {
+            currentStep = 'paymentMode';
+            persistDraftState();
             openModalContent('Metodo di Pagamento', `
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-bottom:1rem;">
                     <button class="btn btn-secondary" onclick="savePaymentMode('Contanti')">💵 Contanti</button>
@@ -1237,25 +1416,30 @@
         function savePaymentMode(mode) {
             currentRide.paymentMode = mode;
             currentRide.paymentSubtype = mode;
+            persistDraftState();
             openArrivalGPSModal();
         }
 
         function savePaymentStep2(mode) {
             currentRide.paymentMode = mode;
             currentRide.paymentSubtype = mode;
+            persistDraftState();
             openExtraCodeModal('Numero Corsa', 'Numero corsa', 'rideNumber');
         }
 
         function savePaymentStep3(mode) {
             currentRide.paymentMode = mode;
             currentRide.paymentSubtype = mode;
+            persistDraftState();
             openExtraCodeModal('Numero Buono', 'Numero buono', 'voucherNumber');
         }
 
         function openExtraCodeModal(title, placeholder, field) {
+            currentStep = 'extraCode';
+            persistDraftState();
             openModalContent(title, `
                 <div class="input-group" style="margin-bottom:1rem;">
-                    <input type="number" id="extra-code-input" inputmode="numeric" placeholder="${placeholder}" onkeydown="if(event.key==='Enter') { submitExtraCode('${field}'); }">
+                    <input type="number" id="extra-code-input" value="${currentRide[field] || ''}" inputmode="numeric" placeholder="${placeholder}" onkeydown="if(event.key==='Enter') { submitExtraCode('${field}'); }">
                 </div>
                 <div style="display:flex; gap:0.5rem;">
                     <button class="btn btn-secondary" style="margin-top:0;" onclick="openPaymentModeModal()">Indietro</button>
@@ -1268,15 +1452,18 @@
             const val = document.getElementById('extra-code-input').value;
             if (!val) return alert("Inserisci il valore");
             currentRide[field] = val;
+            persistDraftState();
             openArrivalGPSModal();
         }
 
         function openArrivalGPSModal() {
+            currentStep = 'arrivalGPS';
+            persistDraftState();
             openModalContent('Indirizzo di Arrivo', `
                 <button class="btn btn-large" onclick="captureArrivalGPS()">Rileva Posizione Arrivo</button>
                 <div id="gps-result" style="display:none;" class="card" style="margin-top:0.75rem;"></div>
                 <div class="input-group" style="margin-top: 0.75rem;">
-                    <input type="text" id="manual-arrival" placeholder="Digita Parcheggio o Indirizzo Arrivo" oninput="handleParkingSuggestions('manual-arrival', 'arr-suggestions')" onkeydown="if(event.key==='Enter') { confirmManualArrivalButton(); }">
+                    <input type="text" id="manual-arrival" value="${currentRide.arrivalAddress || ''}" placeholder="Digita Parcheggio o Indirizzo Arrivo" oninput="handleParkingSuggestions('manual-arrival', 'arr-suggestions')" onkeydown="if(event.key==='Enter') { confirmManualArrivalButton(); }">
                     <div id="arr-suggestions" class="suggestions-box" style="display:none;"></div>
                 </div>
                 <button class="btn btn-large" style="margin-top:0.75rem; background: var(--success);" onclick="confirmManualArrivalButton()">Conferma Arrivo</button>
@@ -1297,6 +1484,7 @@
                 }
             }
             currentRide.arrivalAddress = formatAddressWithMunicipality(val);
+            persistDraftState();
             openEndTimeModal();
         }
 
@@ -1322,10 +1510,11 @@
                         .then(res => res.json())
                         .then(data => {
                             const addrObj = data && data.address ? data.address : {};
-                            let via = addrObj.road || addrObj.pedestrian || addrObj.street || addrObj.suburb || "Centro";
-                            via = via.replace(/[0-9]/g, '').trim();
+                            const via = extractLandmarkOrStreet(addrObj, data ? data.display_name : '');
                             const municipality = extractMunicipalityFromAddress(addrObj, data ? data.display_name : '');
                             currentDetectedStreet = `${via}, ${municipality}`;
+                            currentRide.arrivalAddress = currentDetectedStreet;
+                            persistDraftState();
                             if (gpsResultDiv) {
                                 gpsResultDiv.innerHTML = `Arrivo: <strong>${currentDetectedStreet}</strong>`;
                             }
@@ -1334,7 +1523,11 @@
                         })
                         .catch(() => {
                             currentDetectedStreet = "Centro, Milano";
+                            currentRide.arrivalAddress = currentDetectedStreet;
+                            persistDraftState();
                             if (gpsResultDiv) gpsResultDiv.innerHTML = "Arrivo: <strong>Centro, Milano</strong>";
+                            const manualInput = document.getElementById('manual-arrival');
+                            if (manualInput) manualInput.value = currentDetectedStreet;
                         });
                 },
                 () => {
@@ -1346,9 +1539,13 @@
         }
 
         function openEndTimeModal() {
+            currentStep = 'endTime';
             const now = new Date();
-            timeBuffer = String(now.getHours()).padStart(2,'0') + String(now.getMinutes()).padStart(2,'0');
+            if (!timeBuffer || timeTargetField !== 'endTime') {
+                timeBuffer = String(now.getHours()).padStart(2,'0') + String(now.getMinutes()).padStart(2,'0');
+            }
             timeTargetField = 'endTime';
+            persistDraftState();
             openTimeKeypadModal('Orario Fine Corsa', 'openArrivalGPSModal');
         }
 
@@ -1419,6 +1616,9 @@
             currentRide = {};
             currentDepCoords = null;
             currentArrCoords = null;
+            amountBuffer = '';
+            timeBuffer = '';
+            clearDraftState();
 
             playRideCompletionSound();
 
@@ -1431,10 +1631,10 @@
                         Ti abbiamo beccata da un controllo! Risulta che la corsa inserita non è corretta perché sicuramente ti sei dimenticata di schiacciare qualche pulsante. Ti amiamo lo stesso moltissimo ma Gesù non vuole per cui schiaccia il pulsante modifica su questa corsa e metti i dati corretti. Un bacio e ti aspettiamo a casa 😊💪
                     </div>
                     <button class="btn btn-large" style="background: var(--warning); color: #000; margin-bottom: 0.5rem;" onclick="closeModalAndEdit(${savedRideId})">Modifica questa corsa</button>
-                    <button class="btn btn-secondary" onclick="closeModal(); switchSection('rides'); updatePrivacyTotalUI(); updateLastRideUI();">Chiudi e torna alla Home</button>
+                    <button class="btn btn-secondary" onclick="modalOverlay.classList.remove('active'); switchSection('rides'); updatePrivacyTotalUI(); updateLastRideUI();">Chiudi e torna alla Home</button>
                 `);
             } else {
-                closeModal();
+                modalOverlay.classList.remove('active');
                 alert("Corsa inserita correttamente! 🚖");
                 switchSection('rides');
                 updatePrivacyTotalUI();
@@ -1443,7 +1643,7 @@
         }
 
         function closeModalAndEdit(rideId) {
-            closeModal();
+            modalOverlay.classList.remove('active');
             switchSection('history');
             setTimeout(() => {
                 openEditRideModal(rideId);
