@@ -448,6 +448,42 @@
             margin-bottom: 0.75rem;
             font-size: 0.8rem;
         }
+
+        .quick-addr-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 0.45rem;
+            margin-top: 0.65rem;
+        }
+
+        .quick-addr-btn {
+            background: #0f172a;
+            border: 1px solid var(--border-card);
+            color: var(--text-main);
+            padding: 0.65rem 0.5rem;
+            border-radius: var(--radius-sm);
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            text-align: center;
+        }
+
+        .quick-addr-btn:active {
+            transform: scale(0.98);
+            border-color: var(--accent-primary);
+        }
+
+        .quick-addr-add-btn {
+            background: rgba(59, 130, 246, 0.18);
+            border: 1px dashed rgba(96, 165, 250, 0.6);
+            color: #93c5fd;
+            padding: 0.65rem 0.5rem;
+            border-radius: var(--radius-sm);
+            font-size: 0.85rem;
+            font-weight: 700;
+            cursor: pointer;
+            text-align: center;
+        }
     </style>
 </head>
 
@@ -726,6 +762,14 @@
             { tratta: "Milano - Aeroporto Orio al Serio", prezzo: 128 }
         ];
 
+        const defaultQuickAddresses = [
+            "🚆 Centrale",
+            "⛪ Duomo",
+            "✈️ Linate",
+            "✈️ Malpensa",
+            "✈️ Orio al Serio"
+        ];
+
         let currentRide = {};
         let currentStep = null;
         let editingRideId = null;
@@ -747,6 +791,7 @@
         let shifts = JSON.parse(localStorage.getItem('taxiShifts')) || [];
         let yearEndKms = JSON.parse(localStorage.getItem('taxiYearEndKms')) || [];
         let userParkings = JSON.parse(localStorage.getItem('taxiUserParkings')) || [];
+        let quickAddresses = JSON.parse(localStorage.getItem('taxiQuickAddresses')) || [...defaultQuickAddresses];
         let maints = JSON.parse(localStorage.getItem('taxiMaints')) || [
             { id: 1, name: "Tagliando Motore", intervalKm: 15000, lastKm: 0 },
             { id: 2, name: "Giro Pneumatici", intervalKm: 10000, lastKm: 0 }
@@ -1116,6 +1161,84 @@
             }
         }
 
+        function applyQuickAddress(buttonText, targetType) {
+            const cleanText = String(buttonText || '')
+                .replace(/^[^\p{L}\p{N}]+/u, '')
+                .trim();
+            if (!cleanText) return;
+
+            if (targetType === 'departure') {
+                const inputEl = document.getElementById('manual-departure');
+                if (inputEl) inputEl.value = cleanText;
+                currentRide.departureAddress = formatAddressWithMunicipality(cleanText);
+                currentRide.nearestParking = cleanText;
+                persistDraftState();
+                openPickupModeModal();
+            } else {
+                const inputEl = document.getElementById('manual-arrival');
+                if (inputEl) inputEl.value = cleanText;
+                currentRide.arrivalAddress = formatAddressWithMunicipality(cleanText);
+                persistDraftState();
+                openEndTimeModal();
+            }
+        }
+
+        function openAddQuickAddressModal(targetType) {
+            const safeTarget = targetType === 'arrival' ? 'arrival' : 'departure';
+            modalBody.innerHTML = `
+                <div class="modal-title">Aggiungi Indirizzo Rapido</div>
+                <div style="display:flex; flex-direction:column; gap:0.75rem;">
+                    <div>
+                        <label style="font-size:0.75rem; color:var(--text-muted);">Emoticon (opzionale):</label>
+                        <input type="text" id="new-quick-emoji" value="📍" maxlength="4" placeholder="Es. 🚆, ⛪, ✈️, 📍">
+                    </div>
+                    <div>
+                        <label style="font-size:0.75rem; color:var(--text-muted);">Testo / Indirizzo del pulsante:</label>
+                        <input type="text" id="new-quick-label" placeholder="Es. Stazione Lambrate" onkeydown="if(event.key==='Enter') { saveNewQuickAddress('${safeTarget}'); }">
+                    </div>
+                    <button class="btn btn-large" onclick="saveNewQuickAddress('${safeTarget}')">Salva Pulsante</button>
+                    <button class="btn btn-secondary" onclick="${safeTarget === 'arrival' ? 'openArrivalGPSModal()' : 'openDepartureGPSModal()'}">Annulla</button>
+                </div>
+            `;
+            modalOverlay.classList.add('active');
+        }
+
+        function saveNewQuickAddress(targetType) {
+            const emojiVal = (document.getElementById('new-quick-emoji').value || '').trim();
+            const labelVal = (document.getElementById('new-quick-label').value || '').trim();
+            if (!labelVal) return alert("Inserisci il nome o l'indirizzo per il pulsante");
+
+            const fullLabel = emojiVal ? `${emojiVal} ${labelVal}` : labelVal;
+            const exists = quickAddresses.some(item => item.toLowerCase() === fullLabel.toLowerCase());
+            if (!exists) {
+                quickAddresses.push(fullLabel);
+                localStorage.setItem('taxiQuickAddresses', JSON.stringify(quickAddresses));
+            }
+
+            if (targetType === 'arrival') {
+                openArrivalGPSModal();
+            } else {
+                openDepartureGPSModal();
+            }
+        }
+
+        function renderQuickAddressButtons(targetType) {
+            const buttonsHtml = quickAddresses.map(label => {
+                const escaped = label.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                return `<button type="button" class="quick-addr-btn" onclick="applyQuickAddress('${escaped}', '${targetType}')">${label}</button>`;
+            }).join('');
+
+            return `
+                <div style="margin-top: 0.75rem;">
+                    <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.35rem; text-align: center;">Inserimento rapido (senza GPS):</div>
+                    <div class="quick-addr-grid">
+                        ${buttonsHtml}
+                        <button type="button" class="quick-addr-add-btn" onclick="openAddQuickAddressModal('${targetType}')">➕ Aggiungi indirizzo</button>
+                    </div>
+                </div>
+            `;
+        }
+
         function openDepartureGPSModal() {
             currentStep = 'departureGPS';
             persistDraftState();
@@ -1126,6 +1249,7 @@
                     <input type="text" id="manual-departure" value="${currentRide.departureAddress || currentDetectedStreet || ''}" placeholder="Digita Parcheggio o Indirizzo" oninput="handleParkingSuggestions('manual-departure', 'dep-suggestions')" onkeydown="if(event.key==='Enter') { confirmManualDepartureButton(); }">
                     <div id="dep-suggestions" class="suggestions-box" style="display:none;"></div>
                 </div>
+                ${renderQuickAddressButtons('departure')}
                 <button class="btn btn-large" style="margin-top:0.75rem; background: var(--success);" onclick="confirmManualDepartureButton()">Conferma Partenza</button>
                 <div style="display:flex; gap:0.5rem; margin-top:0.75rem;">
                     <button class="btn btn-secondary" style="margin-top:0;" onclick="openStartTimeModal()">Indietro</button>
@@ -1213,7 +1337,9 @@
             document.getElementById(inputId).value = name;
             document.getElementById(sugId).style.display = 'none';
 
-            if (inputId === 'manual-departure') {
+            if (inputId === 'new-parking-name') {
+                renderParkingStatusMessage(name);
+            } else if (inputId === 'manual-departure') {
                 geocodeAddressAndProceed(name, 'dep');
             } else if (inputId === 'manual-arrival') {
                 geocodeAddressAndProceed(name, 'arr');
@@ -1469,6 +1595,7 @@
                     <input type="text" id="manual-arrival" value="${currentRide.arrivalAddress || ''}" placeholder="Digita Parcheggio o Indirizzo Arrivo" oninput="handleParkingSuggestions('manual-arrival', 'arr-suggestions')" onkeydown="if(event.key==='Enter') { confirmManualArrivalButton(); }">
                     <div id="arr-suggestions" class="suggestions-box" style="display:none;"></div>
                 </div>
+                ${renderQuickAddressButtons('arrival')}
                 <button class="btn btn-large" style="margin-top:0.75rem; background: var(--success);" onclick="confirmManualArrivalButton()">Conferma Arrivo</button>
                 <div style="display:flex; gap:0.5rem; margin-top:0.75rem;">
                     <button class="btn btn-secondary" style="margin-top:0;" onclick="openPaymentModeModal()">Indietro</button>
@@ -1780,10 +1907,11 @@
         function openAddParkingModal() {
             modalBody.innerHTML = `
                 <div class="modal-title">Aggiungi / Aggiorna Parcheggio Taxi</div>
-                <div class="input-group" style="margin-bottom:0.75rem;">
-                    <input type="text" id="new-parking-name" placeholder="Nome Parcheggio (Seleziona o Scrivi)" oninput="handleParkingInputWithCheck('new-parking-name', 'p-add-sug')">
+                <div class="input-group" style="margin-bottom:0.5rem;">
+                    <input type="text" id="new-parking-name" placeholder="Digita nome parcheggio (es. Duomo, Linate)" oninput="handleParkingInputWithCheck('new-parking-name', 'p-add-sug')">
                     <div id="p-add-sug" class="suggestions-box" style="display:none;"></div>
                 </div>
+                <div id="parking-status-banner" style="font-size: 0.85rem; font-weight: 700; text-align: center; min-height: 1.4rem; margin-bottom: 0.75rem; color: var(--text-muted);">Digita per verificare se è già inserito</div>
                 <button class="btn btn-large" onclick="captureParkingGPS()">Geolocalizza Posizione GPS</button>
                 <div id="parking-gps-result" style="display:none;" class="card" style="margin-top:0.75rem;"></div>
                 <button class="btn btn-secondary" style="margin-top:1rem;" onclick="closeModal()">Chiudi</button>
@@ -1791,28 +1919,54 @@
             modalOverlay.classList.add('active');
         }
 
+        function renderParkingStatusMessage(rawName) {
+            const banner = document.getElementById('parking-status-banner');
+            if (!banner) return;
+            const trimmed = (rawName || '').trim();
+            if (!trimmed) {
+                banner.style.color = 'var(--text-muted)';
+                banner.innerText = "Digita per verificare se è già inserito";
+                return;
+            }
+
+            const lower = trimmed.toLowerCase();
+            const existingUserParking = userParkings.find(p => p.name.toLowerCase() === lower);
+            if (existingUserParking) {
+                banner.style.color = 'var(--warning)';
+                banner.innerText = `⚠️ "${existingUserParking.name}" è GIÀ INSERITO con GPS!`;
+                return;
+            }
+
+            const masterMatch = masterTaxiParkingsMilano.find(m => m.toLowerCase() === lower);
+            const labelToShow = masterMatch || trimmed;
+            banner.style.color = 'var(--success)';
+            banner.innerText = `✅ "${labelToShow}" MANCA ANCORA DA INSERIRE`;
+        }
+
         function handleParkingInputWithCheck(inputId, sugId) {
-            const inputVal = document.getElementById(inputId).value.toLowerCase().trim();
+            const rawVal = document.getElementById(inputId).value;
+            const inputVal = rawVal.toLowerCase().trim();
             const sugBox = document.getElementById(sugId);
+
+            if (inputId === 'new-parking-name') {
+                renderParkingStatusMessage(rawVal);
+            }
 
             if (!inputVal) {
                 sugBox.style.display = 'none';
                 return;
             }
 
-            const alreadyExists = userParkings.some(p => p.name.toLowerCase() === inputVal);
-            if (alreadyExists) {
-                sugBox.style.display = 'block';
-                sugBox.innerHTML = `<div class="suggestion-item" style="color: var(--warning); font-weight:700; text-align:center;">⚠️ Già inserito</div>`;
-                return;
-            }
-
             const matches = masterTaxiParkingsMilano.filter(p => p.toLowerCase().includes(inputVal));
             if (matches.length > 0) {
                 sugBox.style.display = 'block';
-                sugBox.innerHTML = matches.slice(0, 5).map(m => `
-                    <div class="suggestion-item" onclick="selectParkingSuggestion('${m}', '${inputId}', '${sugId}')">🅿️ ${m}</div>
-                `).join('');
+                sugBox.innerHTML = matches.slice(0, 5).map(m => {
+                    const isInserted = userParkings.some(p => p.name.toLowerCase() === m.toLowerCase());
+                    const statusTag = isInserted
+                        ? `<span style="color: var(--warning); font-weight:700; font-size:0.78rem;">(Già inserito)</span>`
+                        : `<span style="color: var(--success); font-weight:700; font-size:0.78rem;">(Manca)</span>`;
+                    return `<div class="suggestion-item" style="display:flex; justify-content:space-between; align-items:center;" onclick="selectParkingSuggestion('${m}', '${inputId}', '${sugId}')"><span>🅿️ ${m}</span>${statusTag}</div>`;
+                }).join('');
             } else {
                 sugBox.style.display = 'none';
             }
@@ -1877,7 +2031,11 @@
             closeModal();
             setTimeout(() => {
                 openAddParkingModal();
-                document.getElementById('new-parking-name').value = name;
+                const inputEl = document.getElementById('new-parking-name');
+                if (inputEl) {
+                    inputEl.value = name;
+                    renderParkingStatusMessage(name);
+                }
             }, 300);
         }
 
@@ -2610,7 +2768,7 @@
         }
 
         function backupData() {
-            const blob = new Blob([JSON.stringify({ rides, expenses, shifts, yearEndKms, maints, userParkings })], { type: 'application/json' });
+            const blob = new Blob([JSON.stringify({ rides, expenses, shifts, yearEndKms, maints, userParkings, quickAddresses })], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
@@ -2634,12 +2792,14 @@
                 yearEndKms = data.yearEndKms || [];
                 maints = data.maints || maints;
                 userParkings = data.userParkings || [];
+                quickAddresses = data.quickAddresses || [...defaultQuickAddresses];
                 localStorage.setItem('taxiRides', JSON.stringify(rides));
                 localStorage.setItem('taxiExpenses', JSON.stringify(expenses));
                 localStorage.setItem('taxiShifts', JSON.stringify(shifts));
                 localStorage.setItem('taxiYearEndKms', JSON.stringify(yearEndKms));
                 localStorage.setItem('taxiMaints', JSON.stringify(maints));
                 localStorage.setItem('taxiUserParkings', JSON.stringify(userParkings));
+                localStorage.setItem('taxiQuickAddresses', JSON.stringify(quickAddresses));
                 location.reload();
             };
             reader.readAsText(file);
@@ -2855,4 +3015,4 @@
         }
     </script>
 </body>
-    </html>
+                </html>
