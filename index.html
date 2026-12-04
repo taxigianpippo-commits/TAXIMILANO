@@ -1156,18 +1156,21 @@
         }
 
         function extractLandmarkOrStreet(addrObj, displayName) {
-            if (!addrObj) return "Centro";
-            const placeName = (addrObj.square || addrObj.tourism || addrObj.historic || addrObj.amenity || addrObj.building || '').trim();
-            const roadName = (addrObj.road || addrObj.pedestrian || addrObj.street || addrObj.suburb || '').trim().replace(/[0-9]/g, '').trim();
-            const combinedText = `${placeName} ${roadName} ${displayName || ''}`.toLowerCase();
+            if (!addrObj) return "";
+            const rawRoad = (addrObj.road || addrObj.pedestrian || addrObj.street || '').trim();
+            const cleanedRoad = rawRoad.replace(/[0-9]/g, '').trim();
+            if (cleanedRoad) return cleanedRoad;
 
-            if (combinedText.includes('piazza del duomo') || combinedText.includes('duomo')) {
-                return "Duomo";
+            if (displayName) {
+                const parts = displayName.split(',').map(p => p.trim());
+                const streetCandidate = parts.find(p =>
+                    /^(via|viale|corso|piazzale|largo|vicolo|strada|galleria)\b/i.test(p)
+                );
+                if (streetCandidate) {
+                    return streetCandidate.replace(/[0-9]/g, '').trim();
+                }
             }
-            if (placeName && placeName.toLowerCase() !== roadName.toLowerCase()) {
-                return placeName;
-            }
-            return roadName || "Centro";
+            return "";
         }
 
         function confirmManualDepartureButton() {
@@ -1280,7 +1283,7 @@
                             const addrObj = data && data.address ? data.address : {};
                             const via = extractLandmarkOrStreet(addrObj, data ? data.display_name : '');
                             const municipality = extractMunicipalityFromAddress(addrObj, data ? data.display_name : '');
-                            currentDetectedStreet = `${via}, ${municipality}`;
+                            currentDetectedStreet = via ? `${via}, ${municipality}` : municipality;
                             currentRide.departureAddress = currentDetectedStreet;
                             persistDraftState();
                             if (gpsResultDiv) {
@@ -1290,10 +1293,10 @@
                             if (manualInput) manualInput.value = currentDetectedStreet;
                         })
                         .catch(() => {
-                            currentDetectedStreet = "Centro, Milano";
+                            currentDetectedStreet = "Milano";
                             currentRide.departureAddress = currentDetectedStreet;
                             persistDraftState();
-                            if (gpsResultDiv) gpsResultDiv.innerHTML = "Partenza: <strong>Centro, Milano</strong>";
+                            if (gpsResultDiv) gpsResultDiv.innerHTML = "Partenza: <strong>Milano</strong>";
                             const manualInput = document.getElementById('manual-departure');
                             if (manualInput) manualInput.value = currentDetectedStreet;
                         });
@@ -1512,7 +1515,7 @@
                             const addrObj = data && data.address ? data.address : {};
                             const via = extractLandmarkOrStreet(addrObj, data ? data.display_name : '');
                             const municipality = extractMunicipalityFromAddress(addrObj, data ? data.display_name : '');
-                            currentDetectedStreet = `${via}, ${municipality}`;
+                            currentDetectedStreet = via ? `${via}, ${municipality}` : municipality;
                             currentRide.arrivalAddress = currentDetectedStreet;
                             persistDraftState();
                             if (gpsResultDiv) {
@@ -1522,10 +1525,10 @@
                             if (manualInput) manualInput.value = currentDetectedStreet;
                         })
                         .catch(() => {
-                            currentDetectedStreet = "Centro, Milano";
+                            currentDetectedStreet = "Milano";
                             currentRide.arrivalAddress = currentDetectedStreet;
                             persistDraftState();
-                            if (gpsResultDiv) gpsResultDiv.innerHTML = "Arrivo: <strong>Centro, Milano</strong>";
+                            if (gpsResultDiv) gpsResultDiv.innerHTML = "Arrivo: <strong>Milano</strong>";
                             const manualInput = document.getElementById('manual-arrival');
                             if (manualInput) manualInput.value = currentDetectedStreet;
                         });
@@ -1549,14 +1552,26 @@
             openTimeKeypadModal('Orario Fine Corsa', 'openArrivalGPSModal');
         }
 
+        function computeMinutesBetweenTimes(startStr, endStr) {
+            if (!startStr || !endStr) return 10;
+            const matchStart = startStr.trim().match(/^(\d{1,2}):(\d{2})$/);
+            const matchEnd = endStr.trim().match(/^(\d{1,2}):(\d{2})$/);
+            if (!matchStart || !matchEnd) return 10;
+
+            const hStart = parseInt(matchStart[1], 10);
+            const mStart = parseInt(matchStart[2], 10);
+            const hEnd = parseInt(matchEnd[1], 10);
+            const mEnd = parseInt(matchEnd[2], 10);
+
+            let diff = (hEnd * 60 + mEnd) - (hStart * 60 + mStart);
+            if (diff < 0) diff += 24 * 60;
+            return Math.max(1, diff);
+        }
+
         async function finalizeRide() {
             let estMinutes = 10;
             if (currentRide.startTime && currentRide.endTime) {
-                const [hStart, mStart] = currentRide.startTime.time.split(':').map(Number);
-                const [hEnd, mEnd] = currentRide.endTime.time.split(':').map(Number);
-                let diff = (hEnd * 60 + mEnd) - (hStart * 60 + mStart);
-                if (diff < 0) diff += 24 * 60;
-                estMinutes = Math.max(1, diff);
+                estMinutes = computeMinutesBetweenTimes(currentRide.startTime.time, currentRide.endTime.time);
             }
 
             let distKm = 0;
@@ -1654,12 +1669,25 @@
             const r = rides.find(item => item.id === rideId);
             if (!r) return;
             editingRideId = rideId;
+            const startVal = r.startTime && r.startTime.time ? r.startTime.time : '00:00';
+            const endVal = r.endTime && r.endTime.time ? r.endTime.time : '00:00';
+
             modalBody.innerHTML = `
                 <div class="modal-title">Modifica Corsa</div>
                 <div style="display: flex; flex-direction: column; gap: 0.75rem;">
                     <div>
                         <label style="font-size:0.75rem; color:var(--text-muted);">Importo (€):</label>
                         <input type="number" id="edit-ride-amount" value="${r.amount}" step="0.10">
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--text-muted);">Orario Inizio (HH:MM):</label>
+                            <input type="text" id="edit-ride-start-time" value="${startVal}" placeholder="08:30" maxlength="5">
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--text-muted);">Orario Fine (HH:MM):</label>
+                            <input type="text" id="edit-ride-end-time" value="${endVal}" placeholder="08:45" maxlength="5">
+                        </div>
                     </div>
                     <div>
                         <label style="font-size:0.75rem; color:var(--text-muted);">Partenza:</label>
@@ -1669,10 +1697,6 @@
                         <label style="font-size:0.75rem; color:var(--text-muted);">Arrivo:</label>
                         <input type="text" id="edit-ride-arr" value="${r.arrivalAddress}">
                     </div>
-                    <div>
-                        <label style="font-size:0.75rem; color:var(--text-muted);">Minuti stimati:</label>
-                        <input type="number" id="edit-ride-min" value="${r.estimatedMinutes}">
-                    </div>
                     <button class="btn btn-large" onclick="saveEditedRide()">Salva Modifiche</button>
                     <button class="btn btn-secondary" onclick="closeModal()">Annulla</button>
                 </div>
@@ -1680,17 +1704,33 @@
             modalOverlay.classList.add('active');
         }
 
+        function normalizeTimeInput(val) {
+            const cleaned = (val || '').trim();
+            const match = cleaned.match(/^(\d{1,2}):(\d{2})$/);
+            if (!match) return null;
+            const hh = parseInt(match[1], 10);
+            const mm = parseInt(match[2], 10);
+            if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+            return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+        }
+
         function saveEditedRide() {
             const newAmt = parseFloat(document.getElementById('edit-ride-amount').value);
+            const newStartFormatted = normalizeTimeInput(document.getElementById('edit-ride-start-time').value);
+            const newEndFormatted = normalizeTimeInput(document.getElementById('edit-ride-end-time').value);
             const newDep = document.getElementById('edit-ride-dep').value;
             const newArr = document.getElementById('edit-ride-arr').value;
-            const newMin = parseInt(document.getElementById('edit-ride-min').value, 10);
 
-            if (isNaN(newAmt) || isNaN(newMin)) return alert("Inserisci valori numerici validi");
+            if (isNaN(newAmt)) return alert("Inserisci un importo valido");
+            if (!newStartFormatted || !newEndFormatted) return alert("Inserisci orari validi nel formato HH:MM");
+
+            const newMin = computeMinutesBetweenTimes(newStartFormatted, newEndFormatted);
 
             rides = rides.map(r => {
                 if (r.id === editingRideId) {
                     r.amount = newAmt;
+                    r.startTime = { ...(r.startTime || {}), time: newStartFormatted, date: r.date || getCurrentDateTime().date };
+                    r.endTime = { ...(r.endTime || {}), time: newEndFormatted, date: r.date || getCurrentDateTime().date };
                     r.departureAddress = newDep;
                     r.arrivalAddress = newArr;
                     r.estimatedMinutes = newMin;
