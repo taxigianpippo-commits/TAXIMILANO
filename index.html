@@ -549,6 +549,11 @@
                     <div id="sum-count" class="summary-value">0</div>
                 </div>
             </div>
+
+            <div class="card" style="border-color: var(--accent-primary);">
+                <h3 style="font-size: 0.95rem; margin-bottom: 0.75rem; text-align: center; color: #60a5fa;">Totali Giornalieri (Giorno Precedente in Primis)</h3>
+                <div id="daily-totals-list" class="rides-list"></div>
+            </div>
             
             <div class="card" style="border-color: var(--success);">
                 <h3 style="font-size: 0.95rem; margin-bottom: 0.75rem; text-align: center; color: var(--success);">Medie Globali & Fasce Tariffarie (€/Min)</h3>
@@ -589,6 +594,22 @@
         </section>
 
         <section id="stats-section" class="section">
+            <div class="card" style="border-color: var(--success);">
+                <h3 style="font-size: 0.95rem; text-align: center; margin-bottom: 0.5rem; color: var(--success);">⏱️ Guadagno Orario (€/Ora)</h3>
+                <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.3rem;">
+                    <span class="summary-label">Incasso Giorno:</span>
+                    <strong id="hourly-earnings-income">€0.00</strong>
+                </div>
+                <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.3rem;">
+                    <span class="summary-label">Ore Lavorate (KM inizio → fine):</span>
+                    <strong id="hourly-earnings-hours">0h 00m</strong>
+                </div>
+                <div style="display: flex; justify-content: space-between; font-size: 1rem; margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px solid var(--border-card);">
+                    <span class="summary-label" style="color: var(--text-main);">Media Oraria:</span>
+                    <strong id="hourly-earnings-rate" style="color: var(--success);">€0.00/h</strong>
+                </div>
+            </div>
+
             <div class="card">
                 <h3 style="font-size: 0.95rem; text-align: center; margin-bottom: 0.5rem;">Obiettivo Mensile (€6.000)</h3>
                 <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-top: 0.4rem;">
@@ -608,6 +629,18 @@
                     <div style="display: flex; justify-content: space-between;"><span class="summary-label">Settimana</span><span id="stat-week" style="font-weight: 700;">€0.00</span></div>
                     <div style="display: flex; justify-content: space-between;"><span class="summary-label">Mese</span><span id="stat-month" style="font-weight: 700;">€0.00</span></div>
                     <div style="display: flex; justify-content: space-between;"><span class="summary-label">Anno</span><span id="stat-year" style="font-weight: 700;">€0.00</span></div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3 style="font-size: 0.95rem; margin-bottom: 0.75rem; text-align: center;">Andamento Incassi</h3>
+                <div style="display: flex; justify-content: center; gap: 0.4rem; margin-bottom: 0.75rem;">
+                    <button class="filter-btn active" id="btn-group-days" onclick="setHistoryGroupMode('days', event)">Giorni</button>
+                    <button class="filter-btn" id="btn-group-weeks" onclick="setHistoryGroupMode('weeks', event)">Settimane</button>
+                    <button class="filter-btn" id="btn-group-months" onclick="setHistoryGroupMode('months', event)">Mesi</button>
+                </div>
+                <div style="position: relative; height: 190px; width: 100%;">
+                    <canvas id="dailyHistoryChart"></canvas>
                 </div>
             </div>
 
@@ -782,9 +815,13 @@
         let paymentsChartInstance = null;
         let pickupChartInstance = null;
         let kmChartInstance = null;
+        let dailyHistoryChartInstance = null;
         let currentPickupPeriod = 'day';
+        let currentHistoryGroupMode = 'days';
         let privacyHidden = false;
         let ratesInverted = false;
+        let forceNextDayAfterMidnightChoice = false;
+        let pendingEndServiceStartKm = null;
 
         let rides = JSON.parse(localStorage.getItem('taxiRides')) || [];
         let expenses = JSON.parse(localStorage.getItem('taxiExpenses')) || [];
@@ -797,6 +834,30 @@
             { id: 2, name: "Giro Pneumatici", intervalKm: 10000, lastKm: 0 }
         ];
 
+        function formatDateISO(dateObj) {
+            const y = dateObj.getFullYear();
+            const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+            const d = String(dateObj.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+        }
+
+        function shiftDateISO(dateStr, deltaDays) {
+            const parts = String(dateStr).split('-');
+            if (parts.length !== 3) return getCurrentDateTime().date;
+            const dt = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10) + deltaDays);
+            return formatDateISO(dt);
+        }
+
+        function getCurrentDateTime() {
+            const now = new Date();
+            let hours = now.getHours();
+            let minutes = now.getMinutes();
+            return {
+                time: String(hours).padStart(2, '0') + ':' + String(minutes).padStart(2, '0'),
+                date: formatDateISO(now)
+            };
+        }
+
         function persistDraftState() {
             if (!currentStep) return;
             const draftPayload = {
@@ -808,6 +869,7 @@
                 amountBuffer: amountBuffer,
                 timeBuffer: timeBuffer,
                 timeTargetField: timeTargetField,
+                forceNextDayAfterMidnightChoice: forceNextDayAfterMidnightChoice,
                 savedAt: Date.now()
             };
             localStorage.setItem('taxiDraftRide', JSON.stringify(draftPayload));
@@ -865,6 +927,9 @@
                 amountBuffer = draft.amountBuffer || '';
                 timeBuffer = draft.timeBuffer || '';
                 timeTargetField = draft.timeTargetField || '';
+                if (typeof draft.forceNextDayAfterMidnightChoice === 'boolean') {
+                    forceNextDayAfterMidnightChoice = draft.forceNextDayAfterMidnightChoice;
+                }
 
                 if (draft.step === 'startTime') openStartTimeModal();
                 else if (draft.step === 'departureGPS') openDepartureGPSModal();
@@ -972,6 +1037,7 @@
             if (sectionId === 'summary') updateSummaryUI();
             if (sectionId === 'stats') {
                 updateStatsUI();
+                renderDailyHistoryChart();
                 renderPickupStats();
                 renderPaymentsChart();
             }
@@ -1056,16 +1122,6 @@
             }
         }
 
-        function getCurrentDateTime() {
-            const now = new Date();
-            let hours = now.getHours();
-            let minutes = now.getMinutes();
-            return {
-                time: String(hours).padStart(2, '0') + ':' + String(minutes).padStart(2, '0'),
-                date: now.toISOString().split('T')[0]
-            };
-        }
-
         function checkAndOpenStartRide() {
             const activeShift = shifts.find(s => !s.endTime);
             if (!activeShift) {
@@ -1146,16 +1202,76 @@
             }
         }
 
+        function isBetweenMidnightAndThree(formattedTime) {
+            const match = String(formattedTime || '').match(/^(\d{2}):(\d{2})$/);
+            if (!match) return false;
+            const hh = parseInt(match[1], 10);
+            const mm = parseInt(match[2], 10);
+            const totalMins = hh * 60 + mm;
+            return totalMins >= 0 && totalMins <= 180;
+        }
+
+        function openMidnightChoiceModal(formattedTime) {
+            const currentDate = getCurrentDateTime().date;
+            const prevDay = shiftDateISO(currentDate, -1);
+            const nextDay = shiftDateISO(currentDate, 1);
+
+            openModalContent('Corsa tra le 00:00 e le 03:00', `
+                <p style="text-align:center; font-size:0.9rem; color:var(--text-muted); margin-bottom:1rem; line-height:1.5;">
+                    Hai inserito l'orario <strong>${formattedTime}</strong>.<br>
+                    Vuoi tenere questa corsa nel giorno precedente (<strong>${prevDay}</strong>) o mandarla nel giorno dopo (<strong>${nextDay}</strong>)?
+                </p>
+                <div style="display:flex; flex-direction:column; gap:0.65rem;">
+                    <button class="btn btn-large" style="background: var(--warning); color: #000;" onclick="resolveMidnightChoice('${formattedTime}', 'prev')">
+                        ⬅️ Tienila del giorno prima (${prevDay})
+                    </button>
+                    <button class="btn btn-large" style="background: var(--success);" onclick="resolveMidnightChoice('${formattedTime}', 'next')">
+                        ➡️ Mandarla nel giorno dopo (${nextDay})
+                    </button>
+                </div>
+                <button class="btn btn-secondary" onclick="openStartTimeModal()">Indietro</button>
+            `);
+        }
+
+        function resolveMidnightChoice(formattedTime, choice) {
+            const currentDate = getCurrentDateTime().date;
+            if (choice === 'next') {
+                forceNextDayAfterMidnightChoice = true;
+                currentRide.assignedDate = shiftDateISO(currentDate, 1);
+            } else {
+                forceNextDayAfterMidnightChoice = false;
+                currentRide.assignedDate = shiftDateISO(currentDate, -1);
+            }
+            currentRide.startTime = { time: formattedTime, date: currentRide.assignedDate };
+            persistDraftState();
+            openDepartureGPSModal();
+        }
+
         function submitTimeValue() {
             let padded = timeBuffer.padStart(4, '0');
             let formattedTime = padded.slice(0,2) + ':' + padded.slice(2,4);
             
             if (timeTargetField === 'startTime') {
-                currentRide.startTime = { time: formattedTime, date: getCurrentDateTime().date };
+                const nowDate = getCurrentDateTime().date;
+                if (isBetweenMidnightAndThree(formattedTime)) {
+                    if (forceNextDayAfterMidnightChoice) {
+                        currentRide.assignedDate = shiftDateISO(nowDate, 1);
+                        currentRide.startTime = { time: formattedTime, date: currentRide.assignedDate };
+                        persistDraftState();
+                        openDepartureGPSModal();
+                        return;
+                    }
+                    openMidnightChoiceModal(formattedTime);
+                    return;
+                }
+                forceNextDayAfterMidnightChoice = false;
+                currentRide.assignedDate = nowDate;
+                currentRide.startTime = { time: formattedTime, date: currentRide.assignedDate };
                 persistDraftState();
                 openDepartureGPSModal();
             } else if (timeTargetField === 'endTime') {
-                currentRide.endTime = { time: formattedTime, date: getCurrentDateTime().date };
+                const targetDate = currentRide.assignedDate || getCurrentDateTime().date;
+                currentRide.endTime = { time: formattedTime, date: targetDate };
                 persistDraftState();
                 finalizeRide();
             }
@@ -1741,7 +1857,7 @@
             let costPerMin = estMinutes > 0 ? (currentRide.amount / estMinutes).toFixed(2) : '0.00';
 
             currentRide.id = Date.now();
-            currentRide.date = getCurrentDateTime().date;
+            currentRide.date = currentRide.assignedDate || getCurrentDateTime().date;
             currentRide.estimatedKm = distKm;
             currentRide.estimatedMinutes = estMinutes;
             currentRide.costPerMin = parseFloat(costPerMin);
@@ -2244,7 +2360,7 @@
             } else {
                 modalBody.innerHTML = `
                     <div class="modal-title">Fine Servizio (KM)</div>
-                    <div style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem; text-align: center;">KM Inizio Turno: <strong>${activeShift.startKm} km</strong></div>
+                    <div style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem; text-align: center;">KM Inizio Turno: <strong>${activeShift.startKm} km</strong> (${activeShift.startTime || '--:--'})</div>
                     <div class="input-group" style="margin-bottom: 1rem;">
                         <input type="number" id="end-km-input" placeholder="KM Arrivo" inputmode="numeric" onkeydown="if(event.key==='Enter') { endServiceSubmit(${activeShift.startKm}); }">
                     </div>
@@ -2258,7 +2374,17 @@
         function startServiceSubmit(lastKm) {
             const km = parseInt(document.getElementById('start-km-input').value, 10);
             if (isNaN(km)) return alert("Inserisci i KM validi");
-            shifts.push({ id: Date.now(), startDate: getCurrentDateTime().date, startKm: km, endKm: null, drivenKm: 0 });
+            const now = new Date();
+            const dtInfo = getCurrentDateTime();
+            shifts.push({
+                id: Date.now(),
+                startDate: dtInfo.date,
+                startTime: dtInfo.time,
+                startTimestamp: now.getTime(),
+                startKm: km,
+                endKm: null,
+                drivenKm: 0
+            });
             localStorage.setItem('taxiShifts', JSON.stringify(shifts));
             closeModal();
             updateServiceUI();
@@ -2316,24 +2442,102 @@
             alert(`Salvato per il 31/12/${year}: ${(km + 180000).toLocaleString('it-IT')} km`);
         }
 
+        function computeShiftDurationMinutes(shift, endTimeStr, endDateStr) {
+            if (!shift || !shift.startTime || !endTimeStr) return 0;
+            const sMatch = String(shift.startTime).match(/^(\d{1,2}):(\d{2})$/);
+            const eMatch = String(endTimeStr).match(/^(\d{1,2}):(\d{2})$/);
+            if (!sMatch || !eMatch) return 0;
+
+            const sParts = String(shift.startDate || getCurrentDateTime().date).split('-');
+            const eParts = String(endDateStr || getCurrentDateTime().date).split('-');
+            if (sParts.length !== 3 || eParts.length !== 3) return 0;
+
+            const startDt = new Date(
+                parseInt(sParts[0], 10),
+                parseInt(sParts[1], 10) - 1,
+                parseInt(sParts[2], 10),
+                parseInt(sMatch[1], 10),
+                parseInt(sMatch[2], 10),
+                0
+            );
+            let endDt = new Date(
+                parseInt(eParts[0], 10),
+                parseInt(eParts[1], 10) - 1,
+                parseInt(eParts[2], 10),
+                parseInt(eMatch[1], 10),
+                parseInt(eMatch[2], 10),
+                0
+            );
+
+            if (endDt.getTime() < startDt.getTime() && shift.startDate === endDateStr) {
+                endDt.setDate(endDt.getDate() + 1);
+            }
+
+            const diffMs = endDt.getTime() - startDt.getTime();
+            return diffMs > 0 ? Math.round(diffMs / 60000) : 0;
+        }
+
         function endServiceSubmit(startKm) {
             const km = parseInt(document.getElementById('end-km-input').value, 10);
             if (isNaN(km)) return alert("Inserisci i KM validi");
             if (km < startKm) {
                 return alert("I KM di arrivo non possono essere inferiori a quelli di partenza del turno!");
             }
-            const driven = km - startKm;
-            const todayStr = getCurrentDateTime().date;
+
+            const activeShift = shifts.find(s => !s.endTime);
+            const now = new Date();
+            const dtInfo = getCurrentDateTime();
+
+            if (activeShift && activeShift.startTimestamp) {
+                const elapsedHours = (now.getTime() - activeShift.startTimestamp) / (1000 * 60 * 60);
+                if (elapsedHours > 14) {
+                    pendingEndServiceStartKm = startKm;
+                    openModalContent('Orario Fine Turno Ieri (> 14h)', `
+                        <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.75rem; text-align:center; line-height:1.5;">
+                            Sono passate più di 14 ore dall'inizio del turno (${activeShift.startTime || '--:--'} del ${activeShift.startDate || ''}).<br>
+                            A che ora hai finito ieri?
+                        </p>
+                        <div style="margin-bottom:1rem;">
+                            <label style="font-size:0.75rem; color:var(--text-muted);">Orario fine ieri (HH:MM):</label>
+                            <input type="text" id="yesterday-end-time-input" placeholder="Es. 22:30" maxlength="5">
+                        </div>
+                        <button class="btn btn-large" onclick="confirmYesterdayEndTime(${km})">Conferma Orario e Chiudi Turno</button>
+                        <button class="btn btn-secondary" onclick="openServiceModal()">Indietro</button>
+                    `);
+                    return;
+                }
+            }
+
+            completeShiftClosure(startKm, km, dtInfo.time, dtInfo.date);
+        }
+
+        function confirmYesterdayEndTime(km) {
+            const rawVal = document.getElementById('yesterday-end-time-input').value;
+            const formatted = normalizeTimeInput(rawVal);
+            if (!formatted) {
+                return alert("Inserisci un orario valido nel formato HH:MM (es. 22:30)");
+            }
+            const startKm = pendingEndServiceStartKm !== null ? pendingEndServiceStartKm : 0;
+            pendingEndServiceStartKm = null;
+            const yesterdayStr = shiftDateISO(getCurrentDateTime().date, -1);
+            completeShiftClosure(startKm, km, formatted, yesterdayStr);
+        }
+
+        function completeShiftClosure(startKm, endKm, endTimeStr, endDateStr) {
+            const driven = endKm - startKm;
             shifts = shifts.map(s => {
                 if (!s.endTime) {
-                    s.endKm = km;
+                    const durMins = computeShiftDurationMinutes(s, endTimeStr, endDateStr);
+                    s.endKm = endKm;
                     s.drivenKm = driven;
-                    s.endTime = getCurrentDateTime().time;
+                    s.endTime = endTimeStr;
+                    s.endDate = endDateStr;
+                    s.durationMinutes = durMins;
                 }
                 return s;
             });
             localStorage.setItem('taxiShifts', JSON.stringify(shifts));
-            syncYearEndKmWithShift(km, todayStr);
+            syncYearEndKmWithShift(endKm, endDateStr);
             
             maints.forEach(m => { m.lastKm += driven; });
             localStorage.setItem('taxiMaints', JSON.stringify(maints));
@@ -2350,7 +2554,7 @@
             const newRideBtn = document.getElementById('new-ride-btn');
 
             if (activeShift) {
-                statusBox.innerHTML = `Stato: <strong style="color:var(--success);">In Servizio</strong> (Partenza: ${activeShift.startKm} km)`;
+                statusBox.innerHTML = `Stato: <strong style="color:var(--success);">In Servizio</strong> (Partenza: ${activeShift.startKm} km${activeShift.startTime ? ' alle ' + activeShift.startTime : ''})`;
                 actionBtn.innerText = "Fine Servizio 🛑";
                 actionBtn.className = "btn btn-large btn-danger";
                 newRideBtn.style.opacity = "1";
@@ -2390,12 +2594,14 @@
             const shiftsContainer = document.getElementById('shifts-list');
             shiftsContainer.innerHTML = '';
             shifts.slice(-5).reverse().forEach(s => {
+                const durLabel = s.durationMinutes ? ` • Durata: ${Math.floor(s.durationMinutes / 60)}h ${s.durationMinutes % 60}m` : '';
+                const timeRange = (s.startTime || s.endTime) ? ` (${s.startTime || '--:--'} → ${s.endTime || 'In corso'})` : '';
                 const item = document.createElement('div');
                 item.className = 'ride-item';
                 item.innerHTML = `
                     <div class="ride-info">
-                        <div style="font-weight: 700;">Data: ${s.startDate}</div>
-                        <div style="font-size: 0.8rem; color: var(--text-muted);">Partenza: ${s.startKm} km | Arrivo: ${s.endKm || 'In corso'}</div>
+                        <div style="font-weight: 700;">Data: ${s.startDate}${timeRange}</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted);">Partenza: ${s.startKm} km | Arrivo: ${s.endKm || 'In corso'}${durLabel}</div>
                     </div>
                     <button class="edit-btn" onclick="openEditShiftModal(${s.id})">Modifica KM</button>
                 `;
@@ -2511,7 +2717,7 @@
                     s.startKm = newStart;
                     s.endKm = newEnd;
                     s.drivenKm = newEnd - newStart;
-                    targetDate = s.startDate || targetDate;
+                    targetDate = s.endDate || s.startDate || targetDate;
                 }
                 return s;
             });
@@ -2564,7 +2770,7 @@
             const now = new Date();
             if (now.getDate() === 1) {
                 const lastMonthExported = localStorage.getItem('taxiLastMonthlyAlert');
-                const todayStr = now.toISOString().split('T')[0];
+                const todayStr = formatDateISO(now);
                 if (lastMonthExported !== todayStr) {
                     localStorage.setItem('taxiLastMonthlyAlert', todayStr);
                     setTimeout(() => {
@@ -2614,8 +2820,8 @@
 
         function exportDataExcelModal() {
             const now = new Date();
-            const firstDayLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0];
-            const lastDayLastMonth = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0];
+            const firstDayLastMonth = formatDateISO(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+            const lastDayLastMonth = formatDateISO(new Date(now.getFullYear(), now.getMonth(), 0));
 
             modalBody.innerHTML = `
                 <div class="modal-title">Esportazione Excel</div>
@@ -2807,16 +3013,81 @@
 
         function setPickupFilter(period, evt) {
             currentPickupPeriod = period;
-            document.querySelectorAll('.filter-btn').forEach(btn => btn.classList.remove('active'));
+            document.querySelectorAll('#stats-section .filter-btn').forEach(btn => {
+                if (['Oggi', 'Settimana', 'Mese', 'Anno'].includes(btn.innerText.trim())) {
+                    btn.classList.remove('active');
+                }
+            });
             if (evt && evt.target) evt.target.classList.add('active');
             renderPickupStats();
         }
 
+        function setHistoryGroupMode(mode, evt) {
+            currentHistoryGroupMode = mode;
+            document.querySelectorAll('#btn-group-days, #btn-group-weeks, #btn-group-months').forEach(b => b.classList.remove('active'));
+            if (evt && evt.target) evt.target.classList.add('active');
+            renderDailyHistoryChart();
+        }
+
+        function getWeekKey(dateStr) {
+            const parts = String(dateStr).split('-');
+            if (parts.length !== 3) return dateStr;
+            const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+            const day = d.getDay() || 7;
+            d.setDate(d.getDate() + 4 - day);
+            const yearStart = new Date(d.getFullYear(), 0, 1);
+            const weekNo = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
+            return `${d.getFullYear()}-S${String(weekNo).padStart(2, '0')}`;
+        }
+
+        function renderDailyHistoryChart() {
+            const ctx = document.getElementById('dailyHistoryChart');
+            if (!ctx) return;
+            if (dailyHistoryChartInstance) dailyHistoryChartInstance.destroy();
+
+            const groupedMap = {};
+            rides.forEach(r => {
+                if (!r.date) return;
+                let key = r.date;
+                if (currentHistoryGroupMode === 'weeks') {
+                    key = getWeekKey(r.date);
+                } else if (currentHistoryGroupMode === 'months') {
+                    key = r.date.slice(0, 7);
+                }
+                groupedMap[key] = (groupedMap[key] || 0) + (r.amount || 0);
+            });
+
+            const sortedKeys = Object.keys(groupedMap).sort().slice(-10);
+            const values = sortedKeys.map(k => parseFloat(groupedMap[k].toFixed(2)));
+
+            dailyHistoryChartInstance = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: sortedKeys.length > 0 ? sortedKeys : ['Nessun dato'],
+                    datasets: [{
+                        label: 'Incasso (€)',
+                        data: values.length > 0 ? values : [0],
+                        backgroundColor: '#10b981',
+                        borderRadius: 6
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(255,255,255,0.05)' } },
+                        x: { ticks: { color: '#f8fafc', font: { size: 10 } }, grid: { display: false } }
+                    }
+                }
+            });
+        }
+
         function renderPickupStats() {
             const today = getCurrentDateTime().date;
-            const startOfWeek = new Date(new Date().setDate(new Date().getDate() - new Date().getDay())).toISOString().split('T')[0];
-            const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
-            const startOfYear = new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0];
+            const startOfWeek = formatDateISO(new Date(new Date().setDate(new Date().getDate() - new Date().getDay())));
+            const startOfMonth = formatDateISO(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+            const startOfYear = formatDateISO(new Date(new Date().getFullYear(), 0, 1));
 
             let filteredRides = [];
             if (currentPickupPeriod === 'day') filteredRides = rides.filter(r => r.date === today);
@@ -2861,7 +3132,7 @@
         }
 
         function renderPaymentsChart() {
-            const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
+            const startOfMonth = formatDateISO(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
             const monthRides = rides.filter(r => r.date >= startOfMonth);
 
             let cash = 0, cards = 0, vouchers = 0;
@@ -2957,6 +3228,7 @@
 
         function updateSummaryUI() {
             const today = getCurrentDateTime().date;
+            const yesterday = shiftDateISO(today, -1);
             const todayRides = rides.filter(r => r.date === today);
             
             let total = 0, cash = 0, cards = 0, vouchers = 0;
@@ -2976,6 +3248,39 @@
             document.getElementById('sum-cards').innerText = `€${cards.toFixed(2)}`;
             document.getElementById('sum-vouchers').innerText = `€${vouchers.toFixed(2)}`;
 
+            const dailyListEl = document.getElementById('daily-totals-list');
+            if (dailyListEl) {
+                const byDate = {};
+                rides.forEach(r => {
+                    if (!r.date) return;
+                    if (!byDate[r.date]) byDate[r.date] = { total: 0, count: 0 };
+                    byDate[r.date].total += (r.amount || 0);
+                    byDate[r.date].count += 1;
+                });
+
+                const otherDatesDesc = Object.keys(byDate)
+                    .filter(d => d !== yesterday)
+                    .sort((a, b) => b.localeCompare(a));
+
+                const orderedDates = [yesterday, ...otherDatesDesc];
+                dailyListEl.innerHTML = orderedDates.map((dStr, idx) => {
+                    const stats = byDate[dStr] || { total: 0, count: 0 };
+                    const isYesterday = dStr === yesterday;
+                    const tag = isYesterday
+                        ? `<span class="badge badge-mode" style="background:rgba(245,158,11,0.2); color:#fbbf24; border-color:rgba(245,158,11,0.4);">Giorno Precedente</span>`
+                        : (dStr === today ? `<span class="badge badge-mode">Oggi</span>` : '');
+                    return `
+                        <div class="ride-item" style="${isYesterday ? 'border-color: var(--warning);' : ''}">
+                            <div class="ride-info">
+                                <div style="font-weight:700; display:flex; align-items:center; gap:0.4rem;">${dStr} ${tag}</div>
+                                <div style="font-size:0.75rem; color:var(--text-muted);">${stats.count} corse</div>
+                            </div>
+                            <div class="ride-amount" style="font-size:1.05rem;">€${stats.total.toFixed(2)}</div>
+                        </div>
+                    `;
+                }).join('');
+            }
+
             const avgs = calculateAverages();
             document.getElementById('global-avg-min').innerText = `€${avgs.global}`;
             document.getElementById('feriale-avg-min').innerText = `€${avgs.feriale}`;
@@ -2983,11 +3288,40 @@
             document.getElementById('festivo-avg-min').innerText = `€${avgs.festivo}`;
         }
 
+        function updateHourlyEarningsStat(dayTotal, todayDate) {
+            const incomeEl = document.getElementById('hourly-earnings-income');
+            const hoursEl = document.getElementById('hourly-earnings-hours');
+            const rateEl = document.getElementById('hourly-earnings-rate');
+            if (!incomeEl || !hoursEl || !rateEl) return;
+
+            const todayShifts = shifts.filter(s => s.startDate === todayDate || s.endDate === todayDate);
+            let totalMinutes = 0;
+
+            todayShifts.forEach(s => {
+                if (typeof s.durationMinutes === 'number' && s.durationMinutes > 0) {
+                    totalMinutes += s.durationMinutes;
+                } else if (s.startTime && s.endTime) {
+                    totalMinutes += computeShiftDurationMinutes(s, s.endTime, s.endDate || s.startDate);
+                } else if (s.startTime && s.startTimestamp && !s.endTime) {
+                    const diffMin = Math.max(1, Math.round((Date.now() - s.startTimestamp) / 60000));
+                    totalMinutes += diffMin;
+                }
+            });
+
+            const hrs = Math.floor(totalMinutes / 60);
+            const mins = totalMinutes % 60;
+            const hourlyRate = totalMinutes > 0 ? (dayTotal / (totalMinutes / 60)) : 0;
+
+            incomeEl.innerText = `€${dayTotal.toFixed(2)}`;
+            hoursEl.innerText = totalMinutes > 0 ? `${hrs}h ${String(mins).padStart(2, '0')}m` : '0h 00m';
+            rateEl.innerText = `€${hourlyRate.toFixed(2)}/h`;
+        }
+
         function updateStatsUI() {
             const today = getCurrentDateTime().date;
-            const startOfWeek = new Date(new Date().setDate(new Date().getDate() - new Date().getDay())).toISOString().split('T')[0];
-            const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
-            const startOfYear = new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0];
+            const startOfWeek = formatDateISO(new Date(new Date().setDate(new Date().getDate() - new Date().getDay())));
+            const startOfMonth = formatDateISO(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+            const startOfYear = formatDateISO(new Date(new Date().getFullYear(), 0, 1));
 
             let dayTotal = 0, weekTotal = 0, monthTotal = 0, yearTotal = 0;
 
@@ -2998,6 +3332,8 @@
                 if (r.date >= startOfMonth) monthTotal += amt;
                 if (r.date >= startOfYear) yearTotal += amt;
             });
+
+            updateHourlyEarningsStat(dayTotal, today);
 
             document.getElementById('stat-day').innerText = `€${dayTotal.toFixed(2)}`;
             document.getElementById('stat-week').innerText = `€${weekTotal.toFixed(2)}`;
@@ -3015,4 +3351,4 @@
         }
     </script>
 </body>
-                </html>
+    </html>
